@@ -4,17 +4,28 @@ export interface MasonryEntry {
   extraHeight?: number // e.g. caption height below media
 }
 
-export function getColumnCount(viewportWidth: number): number {
-  if (viewportWidth >= 1100) return 4
-  if (viewportWidth >= 640) return 3
-  return 2
+export interface MasonryOptions {
+  maxColumns?: number
+}
+
+export function getColumnCount(viewportWidth: number, maxColumns?: number): number {
+  let cols = 2
+  if (viewportWidth >= 1100) cols = 4
+  else if (viewportWidth >= 640) cols = 3
+  return maxColumns ? Math.max(1, Math.min(maxColumns, cols)) : cols
 }
 
 export function getGap(viewportWidth: number): number {
   return viewportWidth >= 640 ? 18 : 12
 }
 
-export function getSizesAttr(): string {
+export function getSizesAttr(maxColumns?: number): string {
+  if (maxColumns === 2) {
+    return '(min-width: 640px) min(50vw, 490px), 50vw'
+  }
+  if (maxColumns === 3) {
+    return '(min-width: 640px) min(33.33vw, 420px), 50vw'
+  }
   return '(min-width: 1100px) min(25vw, 386px), (min-width: 640px) 33vw, 50vw'
 }
 
@@ -22,14 +33,18 @@ export function getSizesAttr(): string {
  * Shortest-column JS masonry (left-to-right newest first).
  * Reserves exact item dimensions from manifest aspect ratios so CLS stays ~0.
  */
-export function layoutMasonry(container: HTMLElement, entries: MasonryEntry[]): void {
+export function layoutMasonry(
+  container: HTMLElement,
+  entries: MasonryEntry[],
+  options?: MasonryOptions
+): void {
   const viewportWidth = window.innerWidth
   const padX = viewportWidth >= 640 ? 56 : 28
   const containerWidth =
     container.clientWidth || Math.max(0, Math.min(viewportWidth, 1600) - padX)
   if (containerWidth <= 0) return
 
-  const cols = getColumnCount(viewportWidth)
+  const cols = getColumnCount(viewportWidth, options?.maxColumns)
   const gap = getGap(viewportWidth)
   const colWidth = (containerWidth - gap * (cols - 1)) / cols
   const colHeights = new Array<number>(cols).fill(0)
@@ -62,20 +77,29 @@ export function layoutMasonry(container: HTMLElement, entries: MasonryEntry[]): 
 
 export function observeMasonry(
   container: HTMLElement,
-  entries: MasonryEntry[]
+  entries: MasonryEntry[],
+  options?: MasonryOptions
 ): () => void {
-  layoutMasonry(container, entries)
+  let lastWidth = container.clientWidth
+  let lastViewport = window.innerWidth
+  layoutMasonry(container, entries, options)
 
-  const ro = new ResizeObserver(() => {
-    layoutMasonry(container, entries)
-  })
+  const maybeRelayout = () => {
+    const nextWidth = container.clientWidth
+    const nextViewport = window.innerWidth
+    if (nextWidth === lastWidth && nextViewport === lastViewport) return
+    lastWidth = nextWidth
+    lastViewport = nextViewport
+    layoutMasonry(container, entries, options)
+  }
+
+  const ro = new ResizeObserver(maybeRelayout)
   ro.observe(container)
 
-  const onResize = () => layoutMasonry(container, entries)
-  window.addEventListener('resize', onResize, { passive: true })
+  window.addEventListener('resize', maybeRelayout, { passive: true })
 
   return () => {
     ro.disconnect()
-    window.removeEventListener('resize', onResize)
+    window.removeEventListener('resize', maybeRelayout)
   }
 }

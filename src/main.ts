@@ -62,7 +62,8 @@ function createPictureWithBlur(
   width: number,
   height: number,
   alt: string,
-  priority: boolean
+  priority: boolean,
+  sizes = getSizesAttr()
 ): HTMLElement {
   const media = document.createElement('div')
   media.className = 'tile-media'
@@ -80,7 +81,6 @@ function createPictureWithBlur(
 
   const picture = document.createElement('picture')
   picture.className = 'tile-picture'
-  const sizes = getSizesAttr()
 
   const avif = document.createElement('source')
   avif.type = 'image/avif'
@@ -349,18 +349,11 @@ class App {
     shell.appendChild(header)
 
     const main = document.createElement('main')
-    main.style.flex = '1'
-    main.style.display = 'flex'
-    main.style.flexDirection = 'column'
+    main.className = 'main'
     shell.appendChild(main)
 
     const footer = document.createElement('footer')
     footer.className = 'footer'
-
-    const mark = document.createElement('span')
-    mark.className = 'footer-mark'
-    mark.textContent = 'teenam'
-    footer.appendChild(mark)
 
     const socials = document.createElement('div')
     socials.className = 'footer-socials'
@@ -407,10 +400,14 @@ class App {
     }
 
     const masonry = document.createElement('section')
-    masonry.className = 'masonry'
+    masonry.className = 'masonry masonry--home'
+    if (albums.length === 2 || albums.length === 3) {
+      masonry.classList.add(`masonry--cols-${albums.length}`)
+    }
     masonry.setAttribute('aria-label', 'Albums')
     main.appendChild(masonry)
 
+    const coverSizes = getSizesAttr(albums.length)
     const fragment = document.createDocumentFragment()
     const entries: MasonryEntry[] = []
 
@@ -436,7 +433,8 @@ class App {
           cover.width,
           cover.height,
           album.title,
-          idx < 2
+          idx < 2,
+          coverSizes
         )
       } else {
         media = createAudioSurface(cover)
@@ -469,7 +467,7 @@ class App {
     })
 
     // Position every tile off-DOM before appending so zero layout shift occurs on first paint
-    this.cleanupMasonry = observeMasonry(masonry, entries)
+    this.cleanupMasonry = observeMasonry(masonry, entries, { maxColumns: albums.length })
     masonry.appendChild(fragment)
   }
 

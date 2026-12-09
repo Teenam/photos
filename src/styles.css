@@ -7,6 +7,8 @@
   --radius-photo: 6px;
   --radius-control: 999px;
   --gap: 12px;
+  --switcher-height: 42px;
+  --switcher-offset: 16px;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --font-serif: 'Cormorant Garamond', Georgia, serif;
   --font-ui: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
@@ -93,9 +95,15 @@ button {
   padding:
     calc(18px + env(safe-area-inset-top, 0px))
     calc(14px + env(safe-area-inset-right, 0px))
-    calc(84px + env(safe-area-inset-bottom, 0px))
+    calc(var(--switcher-height) + var(--switcher-offset) + 28px + env(safe-area-inset-bottom, 0px))
     calc(14px + env(safe-area-inset-left, 0px));
-  flex: 1;
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.main {
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
 }
@@ -169,7 +177,11 @@ button {
 }
 
 .album-heading-count {
+  font-family: var(--font-ui);
   font-size: 13px;
+  font-weight: 400;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
   color: var(--text-dim);
 }
 
@@ -177,7 +189,7 @@ button {
 .switcher {
   position: fixed;
   left: 50%;
-  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(var(--switcher-offset) + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   z-index: 20;
   display: flex;
@@ -234,6 +246,7 @@ button {
 .switcher-item.is-active {
   color: var(--text);
   background: rgba(255, 255, 255, 0.1);
+  font-weight: 500;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -284,7 +297,17 @@ button {
 .masonry {
   position: relative;
   width: 100%;
-  flex: 1;
+  flex: 0 0 auto;
+}
+
+.masonry--home.masonry--cols-2 {
+  max-width: 980px;
+  margin-inline: auto;
+}
+
+.masonry--home.masonry--cols-3 {
+  max-width: 1260px;
+  margin-inline: auto;
 }
 
 .tile {
@@ -320,14 +343,27 @@ button {
   transition: opacity 280ms var(--ease);
 }
 
+.masonry--home .tile-glow {
+  inset: 4% 4% 44px 4%;
+  opacity: 0.45;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .tile-trigger:hover .tile-glow {
     opacity: 0.5;
+  }
+
+  .masonry--home .tile-trigger:hover .tile-glow {
+    opacity: 0.6;
   }
 }
 
 .tile-trigger:focus-visible .tile-glow {
   opacity: 0.5;
+}
+
+.masonry--home .tile-trigger:focus-visible .tile-glow {
+  opacity: 0.6;
 }
 
 .tile-media {
@@ -472,28 +508,19 @@ button {
 
 /* Footer */
 .footer {
-  margin-top: 56px;
-  padding-top: 20px;
+  margin-top: 72px;
+  padding-top: 8px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  justify-content: center;
   color: var(--text-dim);
   font-size: 13px;
-}
-
-.footer-mark {
-  font-family: var(--font-serif);
-  font-style: italic;
-  font-weight: 300;
-  font-size: 16px;
-  color: var(--text-dim);
 }
 
 .footer-socials {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
 }
 
 .social-link {
