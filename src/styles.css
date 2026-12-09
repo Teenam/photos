@@ -557,6 +557,26 @@ body.lightbox-open .switcher {
   }
 }
 
+.footer-home {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  margin-left: 14px;
+  padding: 0 4px;
+  color: var(--text-dim);
+  transition: color 200ms var(--ease), transform 120ms var(--ease);
+}
+
+.footer-home:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .footer-home:hover {
+    color: var(--text);
+  }
+}
+
 /* Lightbox */
 .lightbox {
   position: fixed;
