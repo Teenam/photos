@@ -18,6 +18,24 @@ function pickFallbackSrc(variants: MediaVariants): string {
   return `./${preferred.src}`
 }
 
+function getLightboxSizes(width: number, height: number): string {
+  const aspect = Math.max(0.25, Math.min(4, width > 0 && height > 0 ? width / height : 1))
+  const ratio = Number(aspect.toFixed(4))
+  return `(min-width: 640px) min(100vw - 112px, (100vh - 112px) * ${ratio}), min(100vw - 32px, (100vh - 92px) * ${ratio})`
+}
+
+function setSwitcherHidden(hidden: boolean) {
+  const switcher = document.querySelector<HTMLElement>('.switcher')
+  if (!switcher) return
+  if (hidden) {
+    switcher.setAttribute('aria-hidden', 'true')
+    switcher.inert = true
+  } else {
+    switcher.removeAttribute('aria-hidden')
+    switcher.inert = false
+  }
+}
+
 export interface LightboxOptions {
   items: MediaItem[]
   initialIndex: number
@@ -63,6 +81,7 @@ export class Lightbox {
 
     this.root = document.createElement('div')
     this.root.className = 'lightbox'
+    this.root.tabIndex = -1
     this.root.setAttribute('role', 'dialog')
     this.root.setAttribute('aria-modal', 'true')
     this.root.setAttribute('aria-label', 'Media viewer')
@@ -83,7 +102,7 @@ export class Lightbox {
     this.closeBtn.className = 'lightbox-close'
     this.closeBtn.setAttribute('aria-label', 'Close viewer')
     this.closeBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`
-    this.closeBtn.addEventListener('click', () => this.close())
+    this.closeBtn.addEventListener('click', (e) => this.close(false, e.detail === 0))
     bar.appendChild(this.closeBtn)
     this.root.appendChild(bar)
 
@@ -96,7 +115,7 @@ export class Lightbox {
 
     this.stageEl.addEventListener('click', (e) => {
       if (e.target === this.stageEl) {
-        this.close()
+        this.close(false, false)
       }
     })
 
@@ -106,6 +125,7 @@ export class Lightbox {
 
   private bindEvents() {
     window.addEventListener('keydown', this.handleKeyDown)
+    window.addEventListener('resize', this.handleResize, { passive: true })
     this.stageEl.addEventListener('touchstart', this.handleTouchStart, { passive: true })
     this.stageEl.addEventListener('touchmove', this.handleTouchMove, { passive: false })
     this.stageEl.addEventListener('touchend', this.handleTouchEnd, { passive: true })
@@ -114,10 +134,46 @@ export class Lightbox {
 
   private unbindEvents() {
     window.removeEventListener('keydown', this.handleKeyDown)
+    window.removeEventListener('resize', this.handleResize)
     this.stageEl.removeEventListener('touchstart', this.handleTouchStart)
     this.stageEl.removeEventListener('touchmove', this.handleTouchMove)
     this.stageEl.removeEventListener('touchend', this.handleTouchEnd)
     this.stageEl.removeEventListener('touchcancel', this.handleTouchEnd)
+  }
+
+  private handleResize = () => {
+    this.updateGlowBounds()
+  }
+
+  private updateGlowBounds() {
+    const item = this.items[this.index]
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const isDesktop = vw >= 640
+    const maxW = Math.max(160, vw - (isDesktop ? 112 : 32))
+    const maxH = Math.max(160, vh - (isDesktop ? 112 : 92))
+    const aspect = Math.max(
+      0.25,
+      Math.min(4, item.width > 0 && item.height > 0 ? item.width / item.height : 1)
+    )
+
+    let displayW = maxW
+    let displayH = maxW / aspect
+    if (displayH > maxH) {
+      displayH = maxH
+      displayW = maxH * aspect
+    }
+
+    if (item.type === 'audio') {
+      displayW = Math.min(vw * 0.9, 420)
+      displayH = 220
+    }
+
+    const halo = isDesktop ? 240 : 140
+    const glowW = Math.round(Math.min(vw * 0.96, displayW + halo))
+    const glowH = Math.round(Math.min(vh * 0.9, displayH + halo))
+    this.glowEl.style.setProperty('--glow-w', `${glowW}px`)
+    this.glowEl.style.setProperty('--glow-h', `${glowH}px`)
   }
 
   private mount() {
@@ -127,6 +183,7 @@ export class Lightbox {
 
     document.documentElement.classList.add('lightbox-open')
     document.body.classList.add('lightbox-open')
+    setSwitcherHidden(true)
     document.body.appendChild(this.root)
 
     this.renderCurrent()
@@ -155,13 +212,14 @@ export class Lightbox {
       this.root.classList.add('is-open')
     }
 
-    this.closeBtn.focus({ preventScroll: true })
+    this.root.focus({ preventScroll: true })
   }
 
   private renderCurrent() {
     const item = this.items[this.index]
     this.indexEl.textContent = `${this.index + 1} / ${this.items.length}`
     this.glowEl.style.setProperty('--glow', item.dominantColor)
+    this.updateGlowBounds()
 
     // Pause any active media inside frame before replacing
     for (const media of this.frameEl.querySelectorAll('video, audio')) {
@@ -173,17 +231,18 @@ export class Lightbox {
 
     if (item.type === 'image') {
       const picture = document.createElement('picture')
+      const sizes = getLightboxSizes(item.width, item.height)
 
       const avif = document.createElement('source')
       avif.type = 'image/avif'
       avif.srcset = buildSrcset(item.variants.avif)
-      avif.sizes = '100vw'
+      avif.sizes = sizes
       picture.appendChild(avif)
 
       const webp = document.createElement('source')
       webp.type = 'image/webp'
       webp.srcset = buildSrcset(item.variants.webp)
-      webp.sizes = '100vw'
+      webp.sizes = sizes
       picture.appendChild(webp)
 
       const img = document.createElement('img')
@@ -271,7 +330,7 @@ export class Lightbox {
   private handleKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.preventDefault()
-      this.close()
+      this.close(false, true)
       return
     }
     if (e.key === 'ArrowRight') {
@@ -366,7 +425,7 @@ export class Lightbox {
     }
 
     if (this.touchAxis === 'y' && this.touchDeltaY > 85) {
-      this.close()
+      this.close(false, false)
       return
     }
 
@@ -375,7 +434,7 @@ export class Lightbox {
     this.root.style.background = ''
   }
 
-  public close(skipCallback = false) {
+  public close(skipCallback = false, viaKeyboard = false) {
     if (this.isClosing) return
     this.isClosing = true
     this.unbindEvents()
@@ -399,11 +458,14 @@ export class Lightbox {
       if (!document.querySelector('.lightbox')) {
         document.documentElement.classList.remove('lightbox-open')
         document.body.classList.remove('lightbox-open')
+        setSwitcherHidden(false)
       }
 
-      const focusTarget = destEl?.closest<HTMLElement>('button, a') ?? this.previousFocus
-      if (focusTarget && document.contains(focusTarget)) {
-        focusTarget.focus({ preventScroll: true })
+      if (viaKeyboard) {
+        const focusTarget = destEl?.closest<HTMLElement>('button, a') ?? this.previousFocus
+        if (focusTarget && document.contains(focusTarget)) {
+          focusTarget.focus({ preventScroll: true })
+        }
       }
       if (!skipCallback) {
         this.onClose(lastItem)

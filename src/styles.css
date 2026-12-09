@@ -65,7 +65,7 @@ button {
 }
 
 :focus-visible {
-  outline: 1.5px solid rgba(236, 238, 245, 0.55);
+  outline: 1.5px solid rgba(236, 238, 245, 0.6);
   outline-offset: 3px;
 }
 
@@ -204,6 +204,12 @@ button {
   border: 0.5px solid var(--hairline);
   overflow-x: auto;
   scrollbar-width: none;
+  transition: opacity 220ms var(--ease);
+}
+
+body.lightbox-open .switcher {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .switcher::-webkit-scrollbar {
@@ -321,8 +327,15 @@ button {
   position: relative;
   display: block;
   width: 100%;
+  border-radius: var(--radius-photo);
   text-align: left;
   transition: transform 120ms var(--ease);
+}
+
+.tile-trigger:focus-visible {
+  outline: 1.5px solid rgba(236, 238, 245, 0.6);
+  outline-offset: 3px;
+  border-radius: var(--radius-photo);
 }
 
 .tile-trigger:active {
@@ -553,8 +566,14 @@ button {
   align-items: center;
   justify-content: center;
   background: rgba(5, 6, 10, 0.94);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   opacity: 0;
   transition: opacity 280ms var(--ease);
+}
+
+.lightbox:focus {
+  outline: none;
 }
 
 .lightbox.is-open {
@@ -563,15 +582,26 @@ button {
 
 .lightbox-glow {
   position: absolute;
-  width: min(74vw, 760px);
-  height: min(64vh, 620px);
+  z-index: 1;
+  width: var(--glow-w, min(86vw, 960px));
+  height: var(--glow-h, min(74vh, 680px));
   border-radius: 50%;
-  background: var(--glow, #4d5c8a);
-  filter: blur(90px);
-  opacity: 0.35;
+  background-color: var(--glow, #4d5c8a);
+  filter: blur(88px) saturate(1.45) brightness(1.65);
+  opacity: 0;
   pointer-events: none;
-  transform: translateZ(0);
-  transition: background-color 320ms var(--ease), opacity 280ms var(--ease);
+  transform: scale(0.84) translateZ(0);
+  transition:
+    opacity 280ms var(--ease),
+    transform 320ms var(--ease),
+    background-color 320ms var(--ease),
+    width 320ms var(--ease),
+    height 320ms var(--ease);
+}
+
+.lightbox.is-open .lightbox-glow {
+  opacity: 0.42;
+  transform: scale(1) translateZ(0);
 }
 
 .lightbox-bar {
@@ -707,6 +737,12 @@ button {
   .lightbox-bar,
   .tile-play {
     background: #10121a;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .lightbox {
+    background: #05060a;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
