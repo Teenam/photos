@@ -1,73 +1,62 @@
-# React + TypeScript + Vite
+# teenam photos
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A quiet photo gallery deployed to GitHub Pages from a Google Drive folder. See [DESIGN.md](./DESIGN.md) for the design specification.
 
-Currently, two official plugins are available:
+## Adding photos
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+Drop files into Google Drive under:
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```text
+My Drive › teenam-site › <Album Name> › photo.jpg
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+- Each top-level folder inside `teenam-site` becomes an album using its exact folder name.
+- Supported formats:
+  - Images: `.jpg`, `.jpeg`, `.png`, `.webp`, `.heic`, `.avif` (converted to AVIF + WebP at build time; EXIF and GPS stripped)
+  - Video: `.mp4`, `.mov`, `.webm` (poster frame extracted automatically; plays muted inline)
+  - Audio: `.mp3`, `.m4a`, `.wav`
+- Optional ambient track: place `_ambient.mp3` directly inside `teenam-site`. The sound toggle starts off and is hidden when the file is absent.
+- Any other file or folder starting with `_` or `.` is ignored.
+- Photos sort newest first (EXIF `DateTimeOriginal` → Drive capture date → Drive created time → file modified time).
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+## How updates publish
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+- **Automatic:** GitHub Actions checks Google Drive every hour at `:17` past the hour. If nothing changed since the last build, it exits early without rebuilding or deploying. New or changed photos typically appear within an hour (a few minutes once the run starts).
+- **Force an immediate rebuild:** Open the repo on GitHub → **Actions** → **Deploy to GitHub Pages** → **Run workflow** → **Run workflow**.
+
+## One-time Google Drive setup
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project (or pick an existing one) and enable the **Google Drive API**.
+2. Go to **IAM & Admin → Service Accounts → Create service account** (e.g. `photos-reader`). No project-level IAM role is needed.
+3. Open the new service account → **Keys → Add key → Create new key → JSON** and download the `.json` file. Copy the service account's email address (`...@....iam.gserviceaccount.com`).
+4. In Google Drive, create (or open) `My Drive › teenam-site`, click **Share**, and share it with that service account email as **Viewer** (read-only).
+5. Copy the folder ID from the Drive URL (`https://drive.google.com/drive/folders/<FOLDER_ID>`).
+6. In this GitHub repo, go to **Settings → Secrets and variables → Actions → New repository secret** and add:
+   - `GDRIVE_SA_KEY`: the full contents of the downloaded service-account JSON file
+   - `GDRIVE_FOLDER_ID`: the `<FOLDER_ID>` string
+7. In **Settings → Pages**, set **Source** to **GitHub Actions**.
+8. Trigger **Actions → Deploy to GitHub Pages → Run workflow** once to publish.
+
+## Local development
+
+When `GDRIVE_SA_KEY` and `GDRIVE_FOLDER_ID` are not set, the build reads from `PHOTOS_DIR` (default: `fixtures/photos/`).
+
+```bash
+npm ci
+npm run dev:fixtures      # generate sample albums and start Vite dev server
+npm run build:fixtures    # generate sample albums and build dist/
+npm run preview           # preview dist/ locally
+npm run lint              # run ESLint
+```
+
+To preview with a local folder of your own albums:
+
+```bash
+PHOTOS_DIR=/path/to/teenam-site npm run dev
+```
+
+To test against Google Drive locally:
+
+```bash
+GDRIVE_SA_KEY=/path/to/service-account.json GDRIVE_FOLDER_ID=<FOLDER_ID> npm run build
 ```
