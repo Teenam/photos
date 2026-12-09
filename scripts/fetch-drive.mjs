@@ -14,11 +14,43 @@ const META_PATH = path.join(ORIGINALS_ROOT, 'drive-meta.json')
 const FINGERPRINT_PATH = path.join(ORIGINALS_ROOT, 'fingerprint.txt')
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files'
+const PUBLIC_FOLDER_VIEW = 'https://drive.google.com/embeddedfolderview'
+const PUBLIC_DOWNLOAD_BASE = 'https://drive.usercontent.google.com/download'
+const PUBLIC_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (compatible; teenam-photos/1.0)',
+  'Accept-Language': 'en-US,en;q=0.9',
+}
 const FOLDER_MIME = 'application/vnd.google-apps.folder'
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.avif'])
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm'])
 const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.wav'])
 const CONCURRENCY = 4
+
+const NAMED_HTML_ENTITIES = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+}
+
+function decodeHtmlEntities(str) {
+  return str.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (match, entity) => {
+    if (entity[0] === '#') {
+      const code =
+        entity[1] === 'x' || entity[1] === 'X'
+          ? Number.parseInt(entity.slice(2), 16)
+          : Number.parseInt(entity.slice(1), 10)
+      if (Number.isFinite(code) && code >= 0 && code <= 0x10ffff) {
+        return String.fromCodePoint(code)
+      }
+      return match
+    }
+    const named = NAMED_HTML_ENTITIES[entity.toLowerCase()]
+    return named !== undefined ? named : match
+  })
+}
 
 function isSupportedMedia(filename) {
   const ext = path.extname(filename).toLowerCase()
@@ -27,6 +59,12 @@ function isSupportedMedia(filename) {
 
 function sanitizeSegment(name) {
   return name.replace(/[/\0]/g, '-')
+}
+
+function isIgnoredName(name, allowUnderscore = false) {
+  if (name.startsWith('.')) return true
+  if (name.startsWith('_') && !allowUnderscore) return true
+  return false
 }
 
 function parseServiceAccountKey(raw) {
@@ -63,15 +101,15 @@ async function fetchWithRetry(url, headers, retries = 3) {
   let lastErr
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
-      const res = await fetch(url, { headers })
+      const res = await fetch(url, { headers, redirect: 'follow' })
       if (res.ok) return res
       if (res.status === 429 || res.status >= 500) {
         const delayMs = 500 * Math.pow(2, attempt - 1)
         await new Promise((r) => setTimeout(r, delayMs))
-        lastErr = new Error(`Drive API HTTP ${res.status}: ${await res.text()}`)
+        lastErr = new Error(`Drive HTTP ${res.status}: ${await res.text()}`)
         continue
       }
-      throw new Error(`Drive API HTTP ${res.status}: ${await res.text()}`)
+      throw new Error(`Drive HTTP ${res.status}: ${await res.text()}`)
     } catch (err) {
       lastErr = err
       if (attempt < retries) {
@@ -112,13 +150,78 @@ async function listFolderChildren(folderId, token) {
   return items
 }
 
-async function collectDriveInventory(rootFolderId, token) {
-  const rootChildren = await listFolderChildren(rootFolderId, token)
-  const files = []
-  const albumFolderTitles = {}
-  const usedRelPaths = new Set()
+function parseEmbeddedFolderHtml(html) {
+  const entries = []
+  const chunks = html.split(
+    /(?=<div\b[^>]*\bclass="(?:[^"]*\s)?flip-entry(?:\s[^"]*)?")/i
+  )
 
-  function allocateRelPath(dirRel, filename, fileId) {
+  for (let i = 1; i < chunks.length; i++) {
+    const chunk = chunks[i]
+
+    let id = null
+    let isFolder = false
+
+    const folderMatch = chunk.match(
+      /href="[^"]*\/folders\/([A-Za-z0-9_-]+)(?:[/?#"]|$)/i
+    )
+    if (folderMatch) {
+      id = folderMatch[1]
+      isFolder = true
+    } else {
+      const fileMatch = chunk.match(
+        /href="[^"]*\/file\/d\/([A-Za-z0-9_-]+)(?:[/?#"]|$)/i
+      )
+      if (fileMatch) {
+        id = fileMatch[1]
+        isFolder = false
+      }
+    }
+    if (!id) continue
+
+    const titleMatch = chunk.match(
+      /class="(?:[^"]*\s)?flip-entry-title(?:\s[^"]*)?"[^>]*>([\s\S]*?)<\/div>/i
+    )
+    if (!titleMatch) continue
+    const name = decodeHtmlEntities(titleMatch[1].replace(/<[^>]*>/g, ''))
+    if (!name) continue
+
+    let modifiedText = ''
+    const modMatch = chunk.match(
+      /class="(?:[^"]*\s)?flip-entry-last-modified(?:\s[^"]*)?"[^>]*>(?:\s*<div[^>]*>)?([\s\S]*?)<\/div>/i
+    )
+    if (modMatch) {
+      modifiedText = decodeHtmlEntities(modMatch[1].replace(/<[^>]*>/g, ''))
+        .replace(/[\u00a0\u202f\s]+/g, ' ')
+        .trim()
+    }
+
+    entries.push({ id, name, isFolder, modifiedText })
+  }
+
+  return entries
+}
+
+async function listPublicFolderChildren(folderId) {
+  const url = `${PUBLIC_FOLDER_VIEW}?id=${encodeURIComponent(folderId)}`
+  const res = await fetchWithRetry(url, PUBLIC_HEADERS)
+  if (res.url && res.url.includes('accounts.google.com')) {
+    throw new Error(
+      `Public Drive folder ${folderId} redirected to Google sign-in. Ensure the folder is shared as "Anyone with the link can view".`
+    )
+  }
+  const html = await res.text()
+  if (!html.includes('flip-contents') && !html.includes('flip-entries')) {
+    throw new Error(
+      `Unexpected HTML from embeddedfolderview for folder ${folderId}. Ensure the folder exists and is shared as "Anyone with the link can view".`
+    )
+  }
+  return parseEmbeddedFolderHtml(html)
+}
+
+function createRelPathAllocator() {
+  const usedRelPaths = new Set()
+  return function allocateRelPath(dirRel, filename, fileId) {
     const safeName = sanitizeSegment(filename)
     let candidate = dirRel ? `${dirRel}/${safeName}` : safeName
     if (!usedRelPaths.has(candidate)) {
@@ -138,6 +241,14 @@ async function collectDriveInventory(rootFolderId, token) {
     usedRelPaths.add(candidate)
     return candidate
   }
+}
+
+async function collectDriveInventory(rootFolderId, token, { allowUnderscore = false } = {}) {
+  const rootChildren = await listFolderChildren(rootFolderId, token)
+  const files = []
+  const albumFolderTitles = {}
+  const allocateRelPath = createRelPathAllocator()
+  const visitedFolders = new Set([rootFolderId])
 
   // Optional top-level _ambient.mp3
   for (const child of rootChildren) {
@@ -146,12 +257,14 @@ async function collectDriveInventory(rootFolderId, token) {
       files.push({
         id: child.id,
         name: child.name,
+        folderPath: '',
         relPath,
         albumTitle: null,
         md5Checksum: child.md5Checksum || null,
         modifiedTime: child.modifiedTime || null,
         createdTime: child.createdTime || null,
         imageMediaMetadataTime: child.imageMediaMetadata?.time || null,
+        modifiedText: null,
         size: child.size ? Number(child.size) : null,
       })
       break
@@ -160,12 +273,7 @@ async function collectDriveInventory(rootFolderId, token) {
 
   // Top-level album folders (ignore names starting with _ or .)
   const albumFolders = rootChildren
-    .filter(
-      (c) =>
-        c.mimeType === FOLDER_MIME &&
-        !c.name.startsWith('_') &&
-        !c.name.startsWith('.')
-    )
+    .filter((c) => c.mimeType === FOLDER_MIME && !isIgnoredName(c.name, allowUnderscore))
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
 
   const usedAlbumDirs = new Set()
@@ -178,11 +286,14 @@ async function collectDriveInventory(rootFolderId, token) {
     albumFolderTitles[safeAlbumDir] = folder.name
 
     async function walkAlbum(folderId, relPrefix) {
+      if (visitedFolders.has(folderId)) return
+      visitedFolders.add(folderId)
+
       const children = await listFolderChildren(folderId, token)
       children.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
 
       for (const item of children) {
-        if (item.name.startsWith('_') || item.name.startsWith('.')) continue
+        if (isIgnoredName(item.name, allowUnderscore)) continue
         if (item.mimeType === FOLDER_MIME) {
           const nextPrefix = `${relPrefix}/${sanitizeSegment(item.name)}`
           await walkAlbum(item.id, nextPrefix)
@@ -194,12 +305,14 @@ async function collectDriveInventory(rootFolderId, token) {
           files.push({
             id: item.id,
             name: item.name,
+            folderPath: relPrefix,
             relPath,
             albumTitle: folder.name,
             md5Checksum: item.md5Checksum || null,
             modifiedTime: item.modifiedTime || null,
             createdTime: item.createdTime || null,
             imageMediaMetadataTime: item.imageMediaMetadata?.time || null,
+            modifiedText: null,
             size: item.size ? Number(item.size) : null,
           })
         }
@@ -212,7 +325,93 @@ async function collectDriveInventory(rootFolderId, token) {
   return { files, albumFolderTitles }
 }
 
-function computeFingerprint(files, albumFolderTitles) {
+async function collectPublicDriveInventory(rootFolderId, { allowUnderscore = false } = {}) {
+  const rootChildren = await listPublicFolderChildren(rootFolderId)
+  const files = []
+  const albumFolderTitles = {}
+  const allocateRelPath = createRelPathAllocator()
+  const visitedFolders = new Set([rootFolderId])
+
+  // Optional top-level _ambient.mp3
+  for (const child of rootChildren) {
+    if (!child.isFolder && child.name === '_ambient.mp3') {
+      const relPath = allocateRelPath('', '_ambient.mp3', child.id)
+      files.push({
+        id: child.id,
+        name: child.name,
+        folderPath: '',
+        relPath,
+        albumTitle: null,
+        md5Checksum: null,
+        modifiedTime: null,
+        createdTime: null,
+        imageMediaMetadataTime: null,
+        modifiedText: child.modifiedText || '',
+        size: null,
+      })
+      break
+    }
+  }
+
+  // Top-level album folders (ignore names starting with _ or .)
+  const albumFolders = rootChildren
+    .filter((c) => c.isFolder && !isIgnoredName(c.name, allowUnderscore))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+
+  const usedAlbumDirs = new Set()
+  for (const folder of albumFolders) {
+    let safeAlbumDir = sanitizeSegment(folder.name)
+    if (usedAlbumDirs.has(safeAlbumDir)) {
+      safeAlbumDir = `${safeAlbumDir}--${folder.id.slice(0, 6)}`
+    }
+    usedAlbumDirs.add(safeAlbumDir)
+    albumFolderTitles[safeAlbumDir] = folder.name
+
+    async function walkAlbum(folderId, relPrefix) {
+      if (visitedFolders.has(folderId)) return
+      visitedFolders.add(folderId)
+
+      const children = await listPublicFolderChildren(folderId)
+      children.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+
+      for (const item of children) {
+        if (isIgnoredName(item.name, allowUnderscore)) continue
+        if (item.isFolder) {
+          const nextPrefix = `${relPrefix}/${sanitizeSegment(item.name)}`
+          await walkAlbum(item.id, nextPrefix)
+        } else if (isSupportedMedia(item.name)) {
+          const relPath = allocateRelPath(relPrefix, item.name, item.id)
+          files.push({
+            id: item.id,
+            name: item.name,
+            folderPath: relPrefix,
+            relPath,
+            albumTitle: folder.name,
+            md5Checksum: null,
+            modifiedTime: null,
+            createdTime: null,
+            imageMediaMetadataTime: null,
+            modifiedText: item.modifiedText || '',
+            size: null,
+          })
+        }
+      }
+    }
+
+    await walkAlbum(folder.id, safeAlbumDir)
+  }
+
+  return { files, albumFolderTitles }
+}
+
+function computeFingerprint(files, albumFolderTitles, mode) {
+  if (mode === 'public') {
+    const lines = files
+      .map((f) => `${f.folderPath ?? ''}|${f.id}|${f.name}|${f.modifiedText ?? ''}`)
+      .sort()
+    return crypto.createHash('sha256').update(lines.join('\n')).digest('hex')
+  }
+
   const lines = files
     .map((f) => {
       const version = f.md5Checksum || f.modifiedTime || ''
@@ -243,9 +442,9 @@ async function mapConcurrent(items, limit, fn) {
   return results
 }
 
-async function downloadFile(fileId, destPath, token) {
+async function downloadServiceAccountFile(fileId, destPath, token) {
   await fsp.mkdir(path.dirname(destPath), { recursive: true })
-  const tmpPath = `${destPath}.tmp-${process.pid}`
+  const tmpPath = `${destPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`
   const url = `${DRIVE_API}/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`
   const res = await fetchWithRetry(url, { Authorization: `Bearer ${token}` })
   if (!res.body) {
@@ -258,6 +457,47 @@ async function downloadFile(fileId, destPath, token) {
     await fsp.rm(tmpPath, { force: true }).catch(() => {})
     throw err
   }
+}
+
+async function downloadPublicFile(fileId, destPath, label) {
+  await fsp.mkdir(path.dirname(destPath), { recursive: true })
+  const url = `${PUBLIC_DOWNLOAD_BASE}?id=${encodeURIComponent(fileId)}&export=download&confirm=t`
+
+  let lastErr
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const tmpPath = `${destPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`
+    try {
+      const res = await fetch(url, { headers: PUBLIC_HEADERS, redirect: 'follow' })
+      if (!res.ok) {
+        const snippet = (await res.text().catch(() => '')).slice(0, 200)
+        throw new Error(`HTTP ${res.status}${snippet ? `: ${snippet}` : ''}`)
+      }
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase()
+      if (contentType.includes('text/html')) {
+        await res.body?.cancel().catch(() => {})
+        throw new Error(
+          `Received text/html instead of media bytes (quota or virus-scan page) for ${label} (id=${fileId})`
+        )
+      }
+
+      if (!res.body) {
+        throw new Error(`Empty response body for ${label} (id=${fileId})`)
+      }
+
+      await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmpPath))
+      await fsp.rename(tmpPath, destPath)
+      return
+    } catch (err) {
+      await fsp.rm(tmpPath, { force: true }).catch(() => {})
+      lastErr = err
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1000))
+      }
+    }
+  }
+
+  throw lastErr
 }
 
 async function pruneStaleFiles(validRelPaths) {
@@ -299,31 +539,49 @@ async function main() {
 
   const saKey = process.env.GDRIVE_SA_KEY?.trim() || ''
   const folderId = process.env.GDRIVE_FOLDER_ID?.trim() || ''
+  const allowUnderscore = process.env.GDRIVE_ALLOW_UNDERSCORE === '1'
 
   if (ifConfigured && process.env.PHOTOS_DIR) {
     console.log(`PHOTOS_DIR is set (${process.env.PHOTOS_DIR}); skipping Google Drive sync.`)
     return
   }
 
-  if (!saKey || !folderId) {
+  if (!folderId) {
     if (ifConfigured) {
-      console.log('Google Drive secrets not set; build will use local PHOTOS_DIR / fixtures/photos.')
+      console.log('GDRIVE_FOLDER_ID not set; build will use starter albums.')
       return
     }
     if (fingerprintOnly) {
-      console.log('Google Drive secrets not set; skipping fingerprint check.')
+      console.log('GDRIVE_FOLDER_ID not set; skipping fingerprint check.')
       writeGithubOutput('configured', 'false')
+      writeGithubOutput('mode', '')
       writeGithubOutput('changed', 'false')
       writeGithubOutput('fingerprint', '')
       return
     }
-    throw new Error('Missing GDRIVE_SA_KEY or GDRIVE_FOLDER_ID environment variables.')
+    throw new Error('Missing GDRIVE_FOLDER_ID environment variable.')
   }
 
+  const mode = saKey ? 'service-account' : 'public'
+  console.log(`Google Drive mode: ${mode}`)
+
   const started = Date.now()
-  const token = await getAccessToken(saKey)
-  const { files, albumFolderTitles } = await collectDriveInventory(folderId, token)
-  const fingerprint = computeFingerprint(files, albumFolderTitles)
+  let token = null
+  let files
+  let albumFolderTitles
+
+  if (mode === 'service-account') {
+    token = await getAccessToken(saKey)
+    ;({ files, albumFolderTitles } = await collectDriveInventory(folderId, token, {
+      allowUnderscore,
+    }))
+  } else {
+    ;({ files, albumFolderTitles } = await collectPublicDriveInventory(folderId, {
+      allowUnderscore,
+    }))
+  }
+
+  const fingerprint = computeFingerprint(files, albumFolderTitles, mode)
 
   const prevFingerprint = fs.existsSync(FINGERPRINT_PATH)
     ? (await fsp.readFile(FINGERPRINT_PATH, 'utf8')).trim()
@@ -336,39 +594,53 @@ async function main() {
     )
     console.log(`Fingerprint: ${fingerprint} (${changed ? 'changed' : 'unchanged'})`)
     writeGithubOutput('configured', 'true')
+    writeGithubOutput('mode', mode)
     writeGithubOutput('fingerprint', fingerprint)
     writeGithubOutput('changed', changed ? 'true' : 'false')
     return
   }
 
+  writeGithubOutput('configured', 'true')
+  writeGithubOutput('mode', mode)
+
   await fsp.mkdir(FILES_DIR, { recursive: true })
 
-  let prevMeta = { files: {} }
+  let prevMeta = { files: {}, firstSeenById: {} }
   if (fs.existsSync(META_PATH)) {
     try {
       prevMeta = JSON.parse(await fsp.readFile(META_PATH, 'utf8'))
     } catch {
-      prevMeta = { files: {} }
+      prevMeta = { files: {}, firstSeenById: {} }
     }
   }
 
   const prevByRel = prevMeta.files || {}
   const prevById = new Map()
+  const firstSeenById = { ...(prevMeta.firstSeenById || {}) }
   for (const [rel, entry] of Object.entries(prevByRel)) {
-    if (entry?.id) prevById.set(entry.id, { ...entry, relPath: rel })
+    if (entry?.id) {
+      prevById.set(entry.id, { ...entry, relPath: rel })
+      if (entry.firstSeen && !firstSeenById[entry.id]) {
+        firstSeenById[entry.id] = entry.firstSeen
+      }
+    }
   }
 
   let downloaded = 0
   let cached = 0
   let moved = 0
+  let failed = 0
+  const failedRelPaths = new Set()
+
+  const sameVersion = (a, b) => {
+    if (!a || a.id !== b.id) return false
+    if (mode === 'public') return true
+    return b.md5Checksum ? a.md5Checksum === b.md5Checksum : a.modifiedTime === b.modifiedTime
+  }
 
   await mapConcurrent(files, CONCURRENCY, async (file) => {
     const destPath = path.join(FILES_DIR, ...file.relPath.split('/'))
     const prev = prevByRel[file.relPath]
-    const sameVersion = (a, b) =>
-      a &&
-      a.id === b.id &&
-      (b.md5Checksum ? a.md5Checksum === b.md5Checksum : a.modifiedTime === b.modifiedTime)
 
     if (sameVersion(prev, file) && fs.existsSync(destPath)) {
       cached++
@@ -387,44 +659,76 @@ async function main() {
       }
     }
 
-    await downloadFile(file.id, destPath, token)
-    downloaded++
+    if (mode === 'service-account') {
+      await downloadServiceAccountFile(file.id, destPath, token)
+      downloaded++
+      return
+    }
+
+    try {
+      await downloadPublicFile(file.id, destPath, file.relPath)
+      downloaded++
+    } catch (err) {
+      failed++
+      failedRelPaths.add(file.relPath)
+      console.error(`Failed to download "${file.relPath}" (id=${file.id}): ${err.message}`)
+    }
   })
 
-  const validRelPaths = new Set(files.map((f) => f.relPath))
-  const removed = await pruneStaleFiles(validRelPaths)
-
+  const syncedAt = new Date().toISOString()
+  const activeFirstSeenById = {}
   const filesMap = {}
+
   for (const file of files) {
+    const firstSeen = firstSeenById[file.id] || syncedAt
+    activeFirstSeenById[file.id] = firstSeen
+    if (failedRelPaths.has(file.relPath)) continue
     filesMap[file.relPath] = {
       id: file.id,
       name: file.name,
+      folderPath: file.folderPath ?? '',
       md5Checksum: file.md5Checksum,
       modifiedTime: file.modifiedTime,
       createdTime: file.createdTime,
       imageMediaMetadataTime: file.imageMediaMetadataTime,
+      modifiedText: file.modifiedText || null,
+      firstSeen,
     }
   }
+
+  const validRelPaths = new Set(Object.keys(filesMap))
+  const removed = await pruneStaleFiles(validRelPaths)
 
   await fsp.writeFile(
     META_PATH,
     JSON.stringify(
       {
-        fingerprint,
-        syncedAt: new Date().toISOString(),
+        mode,
+        fingerprint: failed === 0 ? fingerprint : null,
+        syncedAt,
         albumFolderTitles,
+        firstSeenById: activeFirstSeenById,
         files: filesMap,
       },
       null,
       2
     )
   )
-  await fsp.writeFile(FINGERPRINT_PATH, `${fingerprint}\n`)
+
+  if (failed === 0) {
+    await fsp.writeFile(FINGERPRINT_PATH, `${fingerprint}\n`)
+  } else {
+    console.warn(
+      `Skipped updating fingerprint.txt because ${failed} file(s) failed to download; next run will retry.`
+    )
+  }
 
   const elapsed = ((Date.now() - started) / 1000).toFixed(2)
   console.log(
-    `Synced Google Drive (${Object.keys(albumFolderTitles).length} album(s), ${files.length} file(s)): ` +
-      `${downloaded} downloaded, ${cached} cached, ${moved} moved, ${removed} removed in ${elapsed}s`
+    `Synced Google Drive [${mode}] (${Object.keys(albumFolderTitles).length} album(s), ${files.length} file(s)): ` +
+      `${downloaded} downloaded, ${cached} cached, ${moved} moved, ${removed} removed` +
+      (failed > 0 ? `, ${failed} failed` : '') +
+      ` in ${elapsed}s`
   )
 }
 
