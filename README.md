@@ -22,6 +22,7 @@ My Drive › teenam-site › <Album Name> › photo.jpg
 ## How updates publish
 
 - **Automatic:** GitHub Actions checks Google Drive every hour at `:17` past the hour. If nothing changed since the last build, it exits early without rebuilding or deploying. New or changed photos typically appear within an hour (a few minutes once the run starts).
+- **Schedule keepalive (no commits):** GitHub disables scheduled workflows in public repos after 60 days without repo activity. On the 1st of each month (`0 4 1 * *`), a dedicated `keepalive` job in `.github/workflows/deploy.yml` (with `permissions: actions: write` scoped only to that job) calls `PUT /repos/<owner>/<repo>/actions/workflows/deploy.yml/enable` using `GITHUB_TOKEN` to keep the hourly schedule active without pushing any commits.
 - **Force an immediate rebuild:** Open the repo on GitHub → **Actions** → **Deploy to GitHub Pages** → **Run workflow** → **Run workflow**.
 
 ## One-time Google Drive setup
