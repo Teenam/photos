@@ -76,17 +76,18 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           DRIVE_CONFIGURED: ${{ steps.drive.outputs.configured }}
+          DRIVE_MODE: ${{ steps.drive.outputs.mode }}
           DRIVE_CHANGED: ${{ steps.drive.outputs.changed }}
         run: |
           if [ "$EVENT_NAME" = "schedule" ]; then
             if [ "$DRIVE_CONFIGURED" != "true" ]; then
-              echo "Drive secrets not configured; skipping scheduled build."
+              echo "GDRIVE_FOLDER_ID not configured; skipping scheduled build."
               echo "should_deploy=false" >> "$GITHUB_OUTPUT"
             elif [ "$DRIVE_CHANGED" != "true" ]; then
-              echo "Google Drive unchanged; skipping build and deploy."
+              echo "Google Drive ($DRIVE_MODE) unchanged; skipping build and deploy."
               echo "should_deploy=false" >> "$GITHUB_OUTPUT"
             else
-              echo "Google Drive changed; proceeding with build and deploy."
+              echo "Google Drive ($DRIVE_MODE) changed; proceeding with build and deploy."
               echo "should_deploy=true" >> "$GITHUB_OUTPUT"
             fi
           else
@@ -129,8 +130,6 @@ jobs:
         env:
           GDRIVE_SA_KEY: ${{ secrets.GDRIVE_SA_KEY }}
           GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
-          # Until the Drive secrets exist, publish the committed starter album instead of an empty site.
-          PHOTOS_DIR: ${{ steps.drive.outputs.configured != 'true' && 'starter' || '' }}
         run: npm run build:media && npx tsc --noEmit && npx vite build
 
       - name: Save media cache
