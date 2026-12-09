@@ -23,10 +23,12 @@ export function getSizesAttr(): string {
  * Reserves exact item dimensions from manifest aspect ratios so CLS stays ~0.
  */
 export function layoutMasonry(container: HTMLElement, entries: MasonryEntry[]): void {
-  const containerWidth = container.clientWidth
+  const viewportWidth = window.innerWidth
+  const padX = viewportWidth >= 640 ? 56 : 28
+  const containerWidth =
+    container.clientWidth || Math.max(0, Math.min(viewportWidth, 1600) - padX)
   if (containerWidth <= 0) return
 
-  const viewportWidth = window.innerWidth
   const cols = getColumnCount(viewportWidth)
   const gap = getGap(viewportWidth)
   const colWidth = (containerWidth - gap * (cols - 1)) / cols

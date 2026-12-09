@@ -411,6 +411,7 @@ class App {
     masonry.setAttribute('aria-label', 'Albums')
     main.appendChild(masonry)
 
+    const fragment = document.createDocumentFragment()
     const entries: MasonryEntry[] = []
 
     albums.forEach((album, idx) => {
@@ -458,7 +459,7 @@ class App {
       link.appendChild(caption)
 
       tile.appendChild(link)
-      masonry.appendChild(tile)
+      fragment.appendChild(tile)
 
       entries.push({
         el: tile,
@@ -467,7 +468,9 @@ class App {
       })
     })
 
+    // Position every tile off-DOM before appending so zero layout shift occurs on first paint
     this.cleanupMasonry = observeMasonry(masonry, entries)
+    masonry.appendChild(fragment)
   }
 
   private renderAlbum(album: Album) {
@@ -496,6 +499,7 @@ class App {
     masonry.setAttribute('aria-label', album.title)
     main.appendChild(masonry)
 
+    const fragment = document.createDocumentFragment()
     const entries: MasonryEntry[] = []
 
     album.items.forEach((item, idx) => {
@@ -551,7 +555,7 @@ class App {
       this.tileMediaMap.set(item.id, media)
       btn.appendChild(media)
       tile.appendChild(btn)
-      masonry.appendChild(tile)
+      fragment.appendChild(tile)
 
       entries.push({
         el: tile,
@@ -559,7 +563,9 @@ class App {
       })
     })
 
+    // Position every tile off-DOM before appending so zero layout shift occurs on first paint
     this.cleanupMasonry = observeMasonry(masonry, entries)
+    masonry.appendChild(fragment)
     window.scrollTo({ top: 0 })
   }
 
