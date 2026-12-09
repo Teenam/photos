@@ -4,6 +4,9 @@ on:
   push:
     branches: ['main']
   workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+    - cron: '0 4 1 * *'
 
 permissions:
   contents: read
@@ -12,43 +15,141 @@ permissions:
 
 concurrency:
   group: 'pages'
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  build:
+  keepalive:
+    if: github.event_name == 'schedule' && github.event.schedule == '0 4 1 * *'
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable scheduled workflow
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -fsS -X PUT \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "${{ github.api_url }}/repos/${{ github.repository }}/actions/workflows/deploy.yml/enable"
+
+  build:
+    if: github.event_name != 'schedule' || github.event.schedule != '0 4 1 * *'
+    runs-on: ubuntu-latest
+    outputs:
+      should_deploy: ${{ steps.gate.outputs.should_deploy }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
-      
+
       - name: Install dependencies
         run: npm ci
-      
-      - name: Build
-        run: npm run build
-      
+
+      - name: Restore media cache
+        id: media-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .cache/originals
+            .cache/derived
+          key: media-cache-v1-${{ hashFiles('scripts/build-media.mjs') }}-${{ github.run_id }}
+          restore-keys: |
+            media-cache-v1-${{ hashFiles('scripts/build-media.mjs') }}-
+            media-cache-v1-
+
+      - name: Check Google Drive fingerprint
+        id: drive
+        env:
+          GDRIVE_SA_KEY: ${{ secrets.GDRIVE_SA_KEY }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+        run: node scripts/fetch-drive.mjs --fingerprint
+
+      - name: Decide whether to build and deploy
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRIVE_CONFIGURED: ${{ steps.drive.outputs.configured }}
+          DRIVE_CHANGED: ${{ steps.drive.outputs.changed }}
+        run: |
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            if [ "$DRIVE_CONFIGURED" != "true" ]; then
+              echo "Drive secrets not configured; skipping scheduled build."
+              echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            elif [ "$DRIVE_CHANGED" != "true" ]; then
+              echo "Google Drive unchanged; skipping build and deploy."
+              echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "Google Drive changed; proceeding with build and deploy."
+              echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "Triggered by $EVENT_NAME; proceeding with build and deploy."
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sync Google Drive originals
+        if: steps.gate.outputs.should_deploy == 'true' && steps.drive.outputs.configured == 'true'
+        env:
+          GDRIVE_SA_KEY: ${{ secrets.GDRIVE_SA_KEY }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+        run: node scripts/fetch-drive.mjs
+
+      - name: Install libheif-examples for HEIC files
+        if: steps.gate.outputs.should_deploy == 'true'
+        run: |
+          if find .cache/originals -type f \( -iname '*.heic' -o -iname '*.heif' \) 2>/dev/null | grep -q .; then
+            echo "HEIC files detected; installing libheif-examples (heif-convert)."
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends libheif-examples
+          else
+            echo "No HEIC files detected; skipping libheif-examples."
+          fi
+
+      - name: Build site
+        if: steps.gate.outputs.should_deploy == 'true'
+        env:
+          GDRIVE_SA_KEY: ${{ secrets.GDRIVE_SA_KEY }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          # Until the Drive secrets exist, publish the committed starter album instead of an empty site.
+          PHOTOS_DIR: ${{ steps.drive.outputs.configured != 'true' && 'starter' || '' }}
+        run: npm run build:media && npx tsc --noEmit && npx vite build
+
+      - name: Save media cache
+        if: >-
+          steps.gate.outputs.should_deploy == 'true' &&
+          steps.drive.outputs.configured == 'true' &&
+          (steps.drive.outputs.changed == 'true' || !startsWith(steps.media-cache.outputs.cache-matched-key, format('media-cache-v1-{0}-', hashFiles('scripts/build-media.mjs'))))
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .cache/originals
+            .cache/derived
+          key: media-cache-v1-${{ hashFiles('scripts/build-media.mjs') }}-${{ github.run_id }}
+
       - name: Setup Pages
-        uses: actions/configure-pages@v4
-      
+        if: steps.gate.outputs.should_deploy == 'true'
+        uses: actions/configure-pages@v5
+
       - name: Upload artifact
+        if: steps.gate.outputs.should_deploy == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: './dist'
-  
+
   deploy:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     needs: build
+    if: needs.build.outputs.should_deploy == 'true'
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
