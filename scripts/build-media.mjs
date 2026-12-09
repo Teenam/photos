@@ -11,6 +11,7 @@ import exifr from 'exifr'
 const REPO_ROOT = process.cwd()
 const DRIVE_ORIGINALS_DIR = path.resolve(REPO_ROOT, '.cache', 'originals', 'files')
 const DRIVE_META_PATH = path.resolve(REPO_ROOT, '.cache', 'originals', 'drive-meta.json')
+const STARTER_DIR = path.resolve(REPO_ROOT, 'starter')
 const CACHE_ROOT = path.resolve(REPO_ROOT, '.cache', 'derived', 'v1')
 const GENERATED_ROOT = path.resolve(REPO_ROOT, '.generated')
 const MEDIA_OUT = path.join(GENERATED_ROOT, 'media')
@@ -22,23 +23,37 @@ const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.wav'])
 const CONCURRENCY = Math.max(2, Math.min(4, os.cpus().length))
 const WARN_BYTES = 800 * 1024 * 1024 // 800 MB (GitHub Pages cap is 1 GB)
 
-function resolveSourceDir() {
+function resolveSources() {
   if (process.env.PHOTOS_DIR) {
-    return {
-      dir: path.resolve(REPO_ROOT, process.env.PHOTOS_DIR),
+    return [
+      {
+        dir: path.resolve(REPO_ROOT, process.env.PHOTOS_DIR),
+        isDrive: false,
+        label: process.env.PHOTOS_DIR,
+      },
+    ]
+  }
+  if (process.env.GDRIVE_FOLDER_ID?.trim()) {
+    return [
+      {
+        dir: DRIVE_ORIGINALS_DIR,
+        isDrive: true,
+        label: '.cache/originals/files',
+      },
+      {
+        dir: STARTER_DIR,
+        isDrive: false,
+        label: 'starter',
+      },
+    ]
+  }
+  return [
+    {
+      dir: STARTER_DIR,
       isDrive: false,
-    }
-  }
-  if (process.env.GDRIVE_SA_KEY && process.env.GDRIVE_FOLDER_ID) {
-    return {
-      dir: DRIVE_ORIGINALS_DIR,
-      isDrive: true,
-    }
-  }
-  return {
-    dir: path.resolve(REPO_ROOT, 'fixtures', 'photos'),
-    isDrive: false,
-  }
+      label: 'starter',
+    },
+  ]
 }
 
 function hasCmd(cmd) {
@@ -85,12 +100,126 @@ function parseDateString(value) {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString()
 }
 
+const MONTHS = {
+  jan: 0,
+  january: 0,
+  feb: 1,
+  february: 1,
+  mar: 2,
+  march: 2,
+  apr: 3,
+  april: 3,
+  may: 4,
+  jun: 5,
+  june: 5,
+  jul: 6,
+  july: 6,
+  aug: 7,
+  august: 7,
+  sep: 8,
+  sept: 8,
+  september: 8,
+  oct: 9,
+  october: 9,
+  nov: 10,
+  november: 10,
+  dec: 11,
+  december: 11,
+}
+
+function makeUtcDateIso(year, monthIndex, day) {
+  if (year < 1970 || year > 2100) return null
+  const d = new Date(Date.UTC(year, monthIndex, day))
+  if (
+    Number.isNaN(d.getTime()) ||
+    d.getUTCFullYear() !== year ||
+    d.getUTCMonth() !== monthIndex ||
+    d.getUTCDate() !== day
+  ) {
+    return null
+  }
+  return d.toISOString()
+}
+
+function parseModifiedText(value, anchorIso) {
+  if (typeof value !== 'string') return null
+  const text = value.replace(/[\u00a0\u202f\s]+/g, ' ').trim()
+  if (!text) return null
+
+  // ISO date: YYYY-MM-DD
+  let m = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
+  if (m) {
+    return makeUtcDateIso(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  }
+
+  // US numeric date: M/D/YYYY or M/D/YY
+  m = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/)
+  if (m) {
+    const rawYear = Number(m[3])
+    const year = m[3].length === 2 ? (rawYear < 70 ? 2000 + rawYear : 1900 + rawYear) : rawYear
+    return makeUtcDateIso(year, Number(m[1]) - 1, Number(m[2]))
+  }
+
+  // "Dec 9, 2025" / "December 9, 2025"
+  m = text.match(/^([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})$/)
+  if (m) {
+    const month = MONTHS[m[1].toLowerCase()]
+    if (month !== undefined) {
+      return makeUtcDateIso(Number(m[3]), month, Number(m[2]))
+    }
+  }
+
+  // "9 Dec 2025" / "9 December 2025"
+  m = text.match(/^(\d{1,2})\s+([A-Za-z]+)\.?,?\s+(\d{4})$/)
+  if (m) {
+    const month = MONTHS[m[2].toLowerCase()]
+    if (month !== undefined) {
+      return makeUtcDateIso(Number(m[3]), month, Number(m[1]))
+    }
+  }
+
+  // Month + day without year ("Dec 9" or "9 Dec") anchored to cached firstSeen (never "now")
+  if (anchorIso) {
+    const anchor = new Date(anchorIso)
+    if (!Number.isNaN(anchor.getTime())) {
+      let month
+      let day
+      m = text.match(/^([A-Za-z]+)\.?\s+(\d{1,2})$/)
+      if (m) {
+        month = MONTHS[m[1].toLowerCase()]
+        day = Number(m[2])
+      } else {
+        m = text.match(/^(\d{1,2})\s+([A-Za-z]+)\.?$/)
+        if (m) {
+          day = Number(m[1])
+          month = MONTHS[m[2].toLowerCase()]
+        }
+      }
+      if (month !== undefined && Number.isFinite(day)) {
+        let year = anchor.getUTCFullYear()
+        const candidateMs = Date.UTC(year, month, day)
+        if (candidateMs > anchor.getTime() + 86400_000) {
+          year -= 1
+        }
+        return makeUtcDateIso(year, month, day)
+      }
+    }
+  }
+
+  // Time-only strings ("1:33 am") or relative labels ("Yesterday") fall back to firstSeen
+  return null
+}
+
 async function resolveDate(absPath, exifDate, driveEntry) {
   if (exifDate) return exifDate
   const drivePhotoDate = parseDateString(driveEntry?.imageMediaMetadataTime)
   if (drivePhotoDate) return drivePhotoDate
   const driveCreatedDate = parseDateString(driveEntry?.createdTime)
   if (driveCreatedDate) return driveCreatedDate
+  const firstSeenDate = parseDateString(driveEntry?.firstSeen)
+  const driveModifiedTextDate = parseModifiedText(driveEntry?.modifiedText, firstSeenDate)
+  if (driveModifiedTextDate) return driveModifiedTextDate
+  if (firstSeenDate) return firstSeenDate
   const stat = await fsp.stat(absPath)
   return stat.mtime.toISOString()
 }
@@ -570,10 +699,11 @@ function formatBytes(bytes) {
 
 async function main() {
   const started = Date.now()
-  const { dir: sourceDir, isDrive } = resolveSourceDir()
+  const sources = resolveSources()
+  const hasDriveSource = sources.some((s) => s.isDrive)
 
   let driveMeta = { albumFolderTitles: {}, files: {} }
-  if (isDrive && fs.existsSync(DRIVE_META_PATH)) {
+  if (hasDriveSource && fs.existsSync(DRIVE_META_PATH)) {
     try {
       driveMeta = JSON.parse(await fsp.readFile(DRIVE_META_PATH, 'utf8'))
     } catch {
@@ -585,9 +715,10 @@ async function main() {
   await fsp.mkdir(MEDIA_OUT, { recursive: true })
   await fsp.mkdir(CACHE_ROOT, { recursive: true })
 
-  if (!fs.existsSync(sourceDir)) {
-    console.warn(`Photos directory not found: ${sourceDir}`)
-    console.warn('Run `npm run fixtures` or configure GDRIVE_SA_KEY + GDRIVE_FOLDER_ID.')
+  const existingSources = sources.filter((s) => fs.existsSync(s.dir))
+  if (existingSources.length === 0) {
+    console.warn(`Photos directory not found: ${sources.map((s) => s.dir).join(', ')}`)
+    console.warn('Run `npm run build:fixtures` or configure GDRIVE_FOLDER_ID.')
     await fsp.writeFile(
       path.join(GENERATED_ROOT, 'manifest.json'),
       JSON.stringify({ ambient: null, albums: [] }, null, 2)
@@ -596,37 +727,71 @@ async function main() {
   }
 
   let ambient = null
-  const ambientPath = path.join(sourceDir, '_ambient.mp3')
-  if (fs.existsSync(ambientPath) && fs.statSync(ambientPath).isFile()) {
-    const hash = await sha256File(ambientPath)
-    const ambientOutName = `ambient-${hash}.mp3`
-    await fsp.copyFile(ambientPath, path.join(MEDIA_OUT, ambientOutName))
-    ambient = `media/${ambientOutName}`
+  for (const source of existingSources) {
+    const ambientPath = path.join(source.dir, '_ambient.mp3')
+    if (fs.existsSync(ambientPath) && fs.statSync(ambientPath).isFile()) {
+      const hash = await sha256File(ambientPath)
+      const ambientOutName = `ambient-${hash}.mp3`
+      await fsp.copyFile(ambientPath, path.join(MEDIA_OUT, ambientOutName))
+      ambient = `media/${ambientOutName}`
+      break
+    }
   }
 
-  const rootEntries = await fsp.readdir(sourceDir, { withFileTypes: true })
-  const albumDirs = rootEntries
-    .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('_'))
-    .map((e) => ({
-      dirName: e.name,
-      title: driveMeta.albumFolderTitles?.[e.name] ?? e.name,
-      dir: path.join(sourceDir, e.name),
-    }))
+  const driveAlbumNames = new Map() // normalized title -> original Drive album title
+  const albumPlans = []
+
+  for (const source of sources) {
+    if (!fs.existsSync(source.dir)) {
+      if (source.isDrive) {
+        console.warn(`Drive originals directory not found: ${source.dir} (run fetch:drive first).`)
+      }
+      continue
+    }
+
+    const rootEntries = await fsp.readdir(source.dir, { withFileTypes: true })
+    const albumDirs = rootEntries
+      .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('_'))
+      .map((e) => ({
+        dirName: e.name,
+        title: source.isDrive ? (driveMeta.albumFolderTitles?.[e.name] ?? e.name) : e.name,
+        dir: path.join(source.dir, e.name),
+        source,
+      }))
+
+    for (const albumInfo of albumDirs) {
+      const files = await collectAlbumFiles(albumInfo.dir)
+      if (files.length === 0) continue
+
+      const key = albumInfo.title.trim().toLowerCase()
+      if (source.isDrive) {
+        if (!driveAlbumNames.has(key)) {
+          driveAlbumNames.set(key, albumInfo.title)
+        }
+      } else if (driveAlbumNames.has(key)) {
+        console.log(
+          `Album name clash "${albumInfo.title}": Drive album "${driveAlbumNames.get(key)}" overrides ${source.label} album.`
+        )
+        continue
+      }
+
+      albumPlans.push({ ...albumInfo, files })
+    }
+  }
 
   let cacheHits = 0
   let cacheMisses = 0
   const usedSlugs = new Set()
   const albums = []
 
-  for (const albumInfo of albumDirs) {
-    const files = await collectAlbumFiles(albumInfo.dir)
-    if (files.length === 0) continue
+  for (const albumInfo of albumPlans) {
+    const { files, source } = albumInfo
 
     const processed = await mapConcurrent(files, CONCURRENCY, async (filePath) => {
       const ext = path.extname(filePath).toLowerCase()
       const hash = await sha256File(filePath)
-      const relPath = path.relative(sourceDir, filePath).split(path.sep).join('/')
-      const driveEntry = driveMeta.files?.[relPath] ?? null
+      const relPath = path.relative(source.dir, filePath).split(path.sep).join('/')
+      const driveEntry = source.isDrive ? (driveMeta.files?.[relPath] ?? null) : null
 
       let res
       if (IMAGE_EXTS.has(ext)) {
@@ -749,8 +914,9 @@ async function main() {
   const mediaBytes = await dirSizeBytes(GENERATED_ROOT)
   const elapsed = ((Date.now() - started) / 1000).toFixed(2)
   const totalItems = albums.reduce((sum, a) => sum + a.count, 0)
+  const sourceLabels = existingSources.map((s) => path.relative(REPO_ROOT, s.dir) || '.').join(' + ')
   console.log(
-    `Built media manifest from ${path.relative(REPO_ROOT, sourceDir) || '.'}: ` +
+    `Built media manifest from ${sourceLabels}: ` +
       `${albums.length} album(s), ${totalItems} item(s) ` +
       `(${cacheHits} cached, ${cacheMisses} processed) in ${elapsed}s · output ${formatBytes(mediaBytes)}`
   )
