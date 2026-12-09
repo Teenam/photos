@@ -112,6 +112,18 @@ jobs:
             echo "No HEIC files detected; skipping libheif-examples."
           fi
 
+      - name: Install ffmpeg for video posters
+        if: steps.gate.outputs.should_deploy == 'true'
+        run: |
+          if command -v ffmpeg >/dev/null; then echo "ffmpeg present"; exit 0; fi
+          if find .cache/originals starter -type f \( -iname '*.mp4' -o -iname '*.mov' -o -iname '*.webm' \) 2>/dev/null | grep -q .; then
+            echo "Videos detected; installing ffmpeg."
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          else
+            echo "No videos; skipping ffmpeg."
+          fi
+
       - name: Build site
         if: steps.gate.outputs.should_deploy == 'true'
         env:
