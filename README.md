@@ -61,3 +61,7 @@ To test against Google Drive locally:
 ```bash
 GDRIVE_SA_KEY=/path/to/service-account.json GDRIVE_FOLDER_ID=<FOLDER_ID> npm run build
 ```
+
+## Before Drive is connected
+
+Until the `GDRIVE_SA_KEY` and `GDRIVE_FOLDER_ID` secrets exist, the deploy publishes the `starter/` folder (album "Old") so the site is never empty. Once Drive is connected, `starter/` is ignored and can be deleted.

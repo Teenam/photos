@@ -117,6 +117,8 @@ jobs:
         env:
           GDRIVE_SA_KEY: ${{ secrets.GDRIVE_SA_KEY }}
           GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          # Until the Drive secrets exist, publish the committed starter album instead of an empty site.
+          PHOTOS_DIR: ${{ steps.drive.outputs.configured != 'true' && 'starter' || '' }}
         run: npm run build:media && npx tsc --noEmit && npx vite build
 
       - name: Save media cache
