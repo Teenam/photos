@@ -377,6 +377,14 @@ class App {
     socials.appendChild(x)
 
     footer.appendChild(socials)
+
+    // The way back to the hub with all of teenam's apps.
+    const home = document.createElement('a')
+    home.className = 'footer-home'
+    home.href = 'https://teenam.github.io/#photos'
+    home.textContent = 'teenam.github.io'
+    home.title = 'All apps'
+    footer.appendChild(home)
     shell.appendChild(footer)
 
     this.root.appendChild(shell)
